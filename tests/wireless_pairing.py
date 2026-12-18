@@ -166,8 +166,8 @@ class TestWirelessPairingBackend(unittest.TestCase):
         self.assertEqual(
             wp.get_paired_devices(),
             [
-                {"name": "Razer Basilisk V3 Pro 35K", "pid": "0x00CD"},
-                {"name": "", "pid": "0x1234"},
+                {"name": "Razer Basilisk V3 Pro 35K", "pid": "0x00CD", "type": "mouse"},
+                {"name": "", "pid": "0x1234", "type": ""},
             ],
         )
 
@@ -183,7 +183,7 @@ class TestWirelessPairingBackend(unittest.TestCase):
         self.assertTrue(wp.can_list_paired)
         self.assertEqual(
             wp.get_paired_devices(),
-            [{"name": "Razer Viper V3 Pro", "pid": "0x00C1"}],
+            [{"name": "Razer Viper V3 Pro", "pid": "0x00C1", "type": "mouse"}],
         )
 
     def test_get_paired_devices_unsupported_returns_empty(self):
@@ -194,6 +194,46 @@ class TestWirelessPairingBackend(unittest.TestCase):
         wp = self.backend._get_wireless_pairing_object(rdevice)
         self.assertFalse(wp.can_list_paired)
         self.assertEqual(wp.get_paired_devices(), [])
+
+    def test_multi_device_receiver_exposes_keyboards_and_two_slots(self):
+        rdevice = MagicMock()
+        rdevice._pid = 0x00F1
+        rdevice.has.side_effect = lambda cap: cap in ("hyperpolling_pair", "hyperpolling_paired_devices")
+        rdevice.get_hyperpolling_paired_devices.return_value = ["0x00cd", "0x02d2"]
+
+        wp = self.backend._get_wireless_pairing_object(rdevice)
+        self.assertEqual(wp.max_paired_devices, 2)
+        pids = {item["pid"] for item in wp.compatible_devices}
+        self.assertIn("0x00CD", pids)
+        self.assertIn("0x02D2", pids)
+        self.assertEqual(
+            wp.get_paired_devices(),
+            [
+                {"name": "Razer Basilisk V3 Pro 35K", "pid": "0x00CD", "type": "mouse"},
+                {"name": "Razer BlackWidow V4 Low-Profile Tenkeyless HyperSpeed", "pid": "0x02D2", "type": "keyboard"},
+            ],
+        )
+
+    def test_single_device_receiver_keeps_one_slot_and_mice_only(self):
+        rdevice = MagicMock()
+        rdevice._pid = 0x00B3
+        rdevice.has.side_effect = lambda cap: cap == "hyperpolling_pair"
+
+        wp = self.backend._get_wireless_pairing_object(rdevice)
+        self.assertEqual(wp.max_paired_devices, 1)
+        pids = {item["pid"] for item in wp.compatible_devices}
+        self.assertIn("0x00CD", pids)
+        self.assertNotIn("0x02D2", pids)
+
+    def test_dialog_is_keyboard_pid_bounds(self):
+        dialog_cls = _import_wireless_pairing_dialog()
+        self.assertTrue(dialog_cls._is_keyboard_pid("0x0200"))
+        self.assertTrue(dialog_cls._is_keyboard_pid("0x02D2"))
+        self.assertTrue(dialog_cls._is_keyboard_pid("0x02FF"))
+        self.assertFalse(dialog_cls._is_keyboard_pid("0x00CD"))
+        self.assertFalse(dialog_cls._is_keyboard_pid("0x0300"))
+        self.assertFalse(dialog_cls._is_keyboard_pid("0x0500"))
+        self.assertFalse(dialog_cls._is_keyboard_pid("not-a-pid"))
 
     def test_dialog_parse_pid_input_valid(self):
         dialog_cls = _import_wireless_pairing_dialog()

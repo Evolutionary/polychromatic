@@ -32,24 +32,38 @@ class OpenRazerBackend(Backend):
     # Known wireless mouse PIDs compatible with Razer HyperPolling Wireless Dongle,
     # Mouse Dock Pro, and Mouse Dock V2 Pro. Users may also supply any custom 16-bit hex PID.
     HYPERPOLLING_COMPATIBLE_DEVICES = [
-        {"name": "Razer Basilisk V3 Pro", "pid": "0x00AB"},
-        {"name": "Razer Basilisk V3 Pro 35K", "pid": "0x00CD"},
-        {"name": "Razer Basilisk V3 Pro 35K Phantom Green Edition", "pid": "0x00D7"},
-        {"name": "Razer Cobra HyperSpeed", "pid": "0x00DB"},
-        {"name": "Razer Cobra Pro", "pid": "0x00B0"},
-        {"name": "Razer DeathAdder V3 HyperSpeed", "pid": "0x00C5"},
-        {"name": "Razer DeathAdder V3 Pro", "pid": "0x00B7"},
-        {"name": "Razer DeathAdder V3 Pro (Alt)", "pid": "0x00C3"},
-        {"name": "Razer DeathAdder V4 Pro", "pid": "0x00BF"},
-        {"name": "Razer Naga V2 Pro", "pid": "0x00A8"},
-        {"name": "Razer Pro Click V2", "pid": "0x00D1"},
-        {"name": "Razer Pro Click V2 Vertical Edition", "pid": "0x00C8"},
-        {"name": "Razer Viper Mini Signature Edition", "pid": "0x009F"},
-        {"name": "Razer Viper V2 Pro", "pid": "0x00A6"},
-        {"name": "Razer Viper V3 Pro", "pid": "0x00C1"},
-        {"name": "Razer Viper V3 Pro SE", "pid": "0x00DF"},
-        {"name": "Razer Viper V4 Pro", "pid": "0x00E6"},
+        {"name": "Razer Basilisk V3 Pro", "pid": "0x00AB", "type": "mouse"},
+        {"name": "Razer Basilisk V3 Pro 35K", "pid": "0x00CD", "type": "mouse"},
+        {"name": "Razer Basilisk V3 Pro 35K Phantom Green Edition", "pid": "0x00D7", "type": "mouse"},
+        {"name": "Razer Cobra HyperSpeed", "pid": "0x00DB", "type": "mouse"},
+        {"name": "Razer Cobra Pro", "pid": "0x00B0", "type": "mouse"},
+        {"name": "Razer DeathAdder V3 HyperSpeed", "pid": "0x00C5", "type": "mouse"},
+        {"name": "Razer DeathAdder V3 Pro", "pid": "0x00B7", "type": "mouse"},
+        {"name": "Razer DeathAdder V3 Pro (Alt)", "pid": "0x00C3", "type": "mouse"},
+        {"name": "Razer DeathAdder V4 Pro", "pid": "0x00BF", "type": "mouse"},
+        {"name": "Razer Naga V2 Pro", "pid": "0x00A8", "type": "mouse"},
+        {"name": "Razer Pro Click V2", "pid": "0x00D1", "type": "mouse"},
+        {"name": "Razer Pro Click V2 Vertical Edition", "pid": "0x00C8", "type": "mouse"},
+        {"name": "Razer Viper Mini Signature Edition", "pid": "0x009F", "type": "mouse"},
+        {"name": "Razer Viper V2 Pro", "pid": "0x00A6", "type": "mouse"},
+        {"name": "Razer Viper V3 Pro", "pid": "0x00C1", "type": "mouse"},
+        {"name": "Razer Viper V3 Pro SE", "pid": "0x00DF", "type": "mouse"},
+        {"name": "Razer Viper V4 Pro", "pid": "0x00E6", "type": "mouse"},
     ]
+
+    HYPERSPEED_COMPATIBLE_KEYBOARDS = [
+        {"name": "Razer BlackWidow V3 Mini HyperSpeed", "pid": "0x0271", "type": "keyboard"},
+        {"name": "Razer BlackWidow V3 Pro", "pid": "0x025C", "type": "keyboard"},
+        {"name": "Razer BlackWidow V4 Low-Profile Tenkeyless HyperSpeed", "pid": "0x02D2", "type": "keyboard"},
+        {"name": "Razer BlackWidow V4 Mini HyperSpeed", "pid": "0x02BA", "type": "keyboard"},
+        {"name": "Razer BlackWidow V4 Tenkeyless HyperSpeed", "pid": "0x02D5", "type": "keyboard"},
+        {"name": "Razer DeathStalker V2 Pro", "pid": "0x0290", "type": "keyboard"},
+        {"name": "Razer DeathStalker V2 Pro Tenkeyless", "pid": "0x0296", "type": "keyboard"},
+    ]
+
+    MULTI_DEVICE_RECEIVER_PIDS = {
+        0x00F1,  # Razer Mouse Dock V2 Pro
+    }
 
     def __init__(self, *args):
         super().__init__(*args)
@@ -416,16 +430,20 @@ class OpenRazerBackend(Backend):
         Returns a Backend.DeviceItem.WirelessPairing object.
         """
         backend = self
-        pid_to_name = {
-            item["pid"].upper(): item["name"]
-            for item in backend.HYPERPOLLING_COMPATIBLE_DEVICES
+        all_known = list(backend.HYPERPOLLING_COMPATIBLE_DEVICES) + list(backend.HYPERSPEED_COMPATIBLE_KEYBOARDS)
+        pid_to_info = {
+            item["pid"].upper(): item
+            for item in all_known
         }
+        rdevice_pid = getattr(rdevice, "_pid", None)
+        is_multi_device = isinstance(rdevice_pid, int) and rdevice_pid in backend.MULTI_DEVICE_RECEIVER_PIDS
 
         class WirelessPairing(Backend.DeviceItem.WirelessPairing):
             def __init__(self, rdevice):
                 super().__init__()
                 self._rdevice = rdevice
-                self.compatible_devices = list(backend.HYPERPOLLING_COMPATIBLE_DEVICES)
+                self.max_paired_devices = 2 if is_multi_device else 1
+                self.compatible_devices = list(all_known) if is_multi_device else list(backend.HYPERPOLLING_COMPATIBLE_DEVICES)
                 self.can_list_paired = backend._has_wireless_paired_devices(rdevice)
 
             def get_paired_devices(self):
@@ -443,9 +461,11 @@ class OpenRazerBackend(Backend):
                         normalized = backend._normalize_usb_pid(str(raw_pid))
                     except ValueError:
                         continue
+                    info = pid_to_info.get(normalized.upper())
                     paired.append({
-                        "name": pid_to_name.get(normalized.upper(), ""),
+                        "name": info["name"] if info else "",
                         "pid": normalized,
+                        "type": info["type"] if info else "",
                     })
                 return paired
 

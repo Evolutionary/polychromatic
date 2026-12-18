@@ -1508,12 +1508,9 @@ class WirelessPairingDialog(shared.TabData):
             shared.set_pixmap_for_label(self.device_icon, icon_path, 48)
 
         # Populate compatible devices
-        for item in device.wireless_pairing.compatible_devices:
-            label = f"{item['name']} ({item['pid']})"
-            self.device_selector.addItem(label, item["pid"])
-
-        if self.device_selector.lineEdit():
-            self.device_selector.lineEdit().setPlaceholderText("0x00CD")
+        self._last_paired_count = 0
+        self._selector_state = None
+        self._populate_device_selector()
 
         self.status_label.setVisible(False)
 
@@ -1521,7 +1518,7 @@ class WirelessPairingDialog(shared.TabData):
 
         # Paired devices list (when supported by backend).
         # When paired devices can be listed, each paired entry has its own Unpair button,
-        # and pairing controls are only shown when no device is currently paired.
+        # and pairing controls are only shown while at least one slot is available.
         can_list_paired = bool(device.wireless_pairing.can_list_paired)
         self.paired_section.setVisible(can_list_paired)
         self.paired_separator.setVisible(can_list_paired)
@@ -1540,6 +1537,7 @@ class WirelessPairingDialog(shared.TabData):
         if can_list_paired:
             self.refresh_paired_devices()
         else:
+            self._update_instructions(has_mouse=False, has_keyboard=False)
             self._fit_dialog()
 
     @staticmethod
@@ -1577,6 +1575,88 @@ class WirelessPairingDialog(shared.TabData):
             self.appdata.tab_devices._catch_command_error(self.device, err)
         else:
             DevicesTab._catch_command_error(self, device=self.device, err=err)
+
+    @staticmethod
+    def _is_keyboard_pid(pid):
+        try:
+            value = int(str(pid), 16)
+            return 0x0200 <= value <= 0x02FF
+        except (TypeError, ValueError):
+            return False
+
+    def _get_device_type(self, pid, item=None):
+        if item and item.get("type"):
+            return item["type"]
+        normalized = str(pid).strip().upper()
+        for known in self.device.wireless_pairing.compatible_devices:
+            if known.get("pid", "").upper() == normalized and known.get("type"):
+                return known["type"]
+        return "keyboard" if self._is_keyboard_pid(pid) else "mouse"
+
+    def _populate_device_selector(self, has_mouse=False, has_keyboard=False):
+        max_slots = getattr(self.device.wireless_pairing, "max_paired_devices", 1)
+        if self.device_selector.lineEdit():
+            placeholder = "0x02D2" if (max_slots > 1 and has_mouse and not has_keyboard) else "0x00CD"
+            self.device_selector.lineEdit().setPlaceholderText(placeholder)
+
+        new_state = (has_mouse, has_keyboard)
+        if self._selector_state == new_state:
+            return
+
+        prev_idx = self.device_selector.currentIndex()
+        prev_text = self.device_selector.currentText()
+        prev_item_text = self.device_selector.itemText(prev_idx) if prev_idx >= 0 else None
+        prev_data = self.device_selector.itemData(prev_idx) if prev_idx >= 0 else None
+
+        self.device_selector.clear()
+        for item in self.device.wireless_pairing.compatible_devices:
+            dev_type = self._get_device_type(item["pid"], item)
+            if max_slots > 1:
+                if dev_type == "mouse" and has_mouse:
+                    continue
+                if dev_type == "keyboard" and has_keyboard:
+                    continue
+            label = f"{item['name']} ({item['pid']})"
+            self.device_selector.addItem(label, item["pid"])
+
+        if self._selector_state is not None:
+            if prev_data and prev_text == prev_item_text:
+                match_idx = self.device_selector.findData(prev_data)
+                if match_idx >= 0:
+                    self.device_selector.setCurrentIndex(match_idx)
+            elif prev_text.strip() and prev_text != prev_item_text:
+                self.device_selector.setEditText(prev_text)
+
+        self._selector_state = new_state
+
+    def _update_instructions(self, has_mouse=False, has_keyboard=False):
+        if not self.instructions_label:
+            return
+        max_slots = getattr(self.device.wireless_pairing, "max_paired_devices", 1)
+        if max_slots > 1 and has_mouse and not has_keyboard:
+            self.instructions_label.setText(self._(
+                "Select a compatible wireless keyboard or enter its 4-digit hex USB Product ID (for example, 0x02D2).\n\n"
+                "Unplug the keyboard's USB cable and original dongle, switch it to 2.4 GHz mode (indicator flashing white), "
+                "and click Pair Device. Discovery takes about 12–15 seconds."
+            ))
+        elif max_slots > 1 and has_keyboard and not has_mouse:
+            self.instructions_label.setText(self._(
+                "Select a compatible wireless mouse or enter its 4-digit hex USB Product ID (for example, 0x00CD).\n\n"
+                "Before clicking Pair Device, put your wireless mouse into 2.4 GHz pairing mode (hold Left Click, "
+                "Right Click, and Middle Click for 3–5 seconds until the indicator LED flashes rapidly)."
+            ))
+        elif max_slots > 1 and not has_mouse and not has_keyboard:
+            self.instructions_label.setText(self._(
+                "Select a compatible wireless mouse or keyboard, or enter its 4-digit hex USB Product ID (for example, 0x00CD or 0x02D2).\n\n"
+                "Before clicking Pair Device: for mice, hold Left Click, Right Click, and Middle Click for 3–5 seconds until the LED flashes rapidly; "
+                "for keyboards, unplug USB and the original dongle and switch to 2.4 GHz mode (discovery takes ~12–15 seconds)."
+            ))
+        else:
+            self.instructions_label.setText(self._(
+                "Select a compatible wireless device or enter its 4-digit hex USB Product ID (for example, 0x00CD).\n\n"
+                "Before clicking Pair Device, put your wireless device into 2.4 GHz pairing mode (on supported mice, hold Left Click, "
+                "Right Click, and Middle Click for 3–5 seconds until the indicator LED flashes rapidly)."
+            ))
 
     def _get_selected_pid(self):
         idx = self.device_selector.currentIndex()
@@ -1649,12 +1729,32 @@ class WirelessPairingDialog(shared.TabData):
             self._handle_command_error(e)
             return
 
-        has_paired = bool(paired)
-        self.pair_section.setVisible(not has_paired)
-        self.btn_pair.setVisible(not has_paired)
-        self.paired_hint_label.setVisible(has_paired)
-        if has_paired:
+        max_slots = getattr(self.device.wireless_pairing, "max_paired_devices", 1)
+        has_mouse = any(self._get_device_type(item["pid"], item) != "keyboard" for item in paired)
+        has_keyboard = any(self._get_device_type(item["pid"], item) == "keyboard" for item in paired)
+        if max_slots > 1:
+            all_slots_full = (has_mouse and has_keyboard) or len(paired) >= max_slots
+        else:
+            all_slots_full = bool(paired)
+
+        self._populate_device_selector(has_mouse=has_mouse, has_keyboard=has_keyboard)
+        self._update_instructions(has_mouse=has_mouse, has_keyboard=has_keyboard)
+
+        self.pair_section.setVisible(not all_slots_full)
+        self.btn_pair.setVisible(not all_slots_full)
+        self.paired_hint_label.setVisible(all_slots_full)
+        if all_slots_full:
+            if max_slots > 1:
+                self.paired_hint_label.setText(self._("All pairing slots are occupied. Unpair a device above to pair a different wireless peripheral."))
+            else:
+                self.paired_hint_label.setText(self._("Unpair the current device before pairing a different wireless peripheral."))
+            self._stop_refresh_timers()
             self._clear_status()
+        elif len(paired) > self._last_paired_count:
+            self._stop_refresh_timers()
+            self._clear_status()
+
+        self._last_paired_count = len(paired)
 
         if not paired:
             empty_label = QLabel(self._("No wireless devices currently paired."))
@@ -1695,9 +1795,16 @@ class WirelessPairingDialog(shared.TabData):
         self.set_cursor_busy()
         try:
             self.device.wireless_pairing.pair(pid)
-            self._set_status(self._("Pairing initiated for {0}. Keep your wireless device in pairing mode until it connects.").format(pid))
-            if self.device.wireless_pairing.can_list_paired:
-                self._schedule_refresh_paired_devices([5000])
+            max_slots = getattr(self.device.wireless_pairing, "max_paired_devices", 1)
+            is_keyboard = max_slots > 1 and self._get_device_type(pid) == "keyboard"
+            if is_keyboard:
+                self._set_status(self._("Scanning for wireless keyboard {0}. Keep it unplugged in 2.4 GHz mode near the receiver (takes ~12–15 seconds).").format(pid))
+                if self.device.wireless_pairing.can_list_paired:
+                    self._schedule_refresh_paired_devices([13000, 17000])
+            else:
+                self._set_status(self._("Pairing initiated for {0}. Keep your wireless device in pairing mode until it connects.").format(pid))
+                if self.device.wireless_pairing.can_list_paired:
+                    self._schedule_refresh_paired_devices([5000, 9000])
         except Exception as e:
             self._handle_command_error(e)
         finally:

@@ -376,16 +376,20 @@ class Backend(BackendBase):
             """
             def __init__(self):
                 # Optional list of known compatible wireless peripherals, each as:
-                # {"name": "Device Name", "pid": "0x00CD"}
+                # {"name": "Device Name", "pid": "0x00CD", "type": "mouse" | "keyboard"}
                 self.compatible_devices = []
 
                 # Whether the backend can query the list of currently paired devices.
                 self.can_list_paired = False
 
+                # Maximum number of devices that can be paired simultaneously
+                # (1 for single-device dongles, 2 for HyperSpeed Multi-Device receivers).
+                self.max_paired_devices = 1
+
             def get_paired_devices(self):
                 """
                 Return a list of currently paired wireless peripherals, each as:
-                {"name": "Device Name or empty string", "pid": "0x00CD"}
+                {"name": "Device Name or empty string", "pid": "0x00CD", "type": "mouse" | "keyboard" | ""}
                 """
                 raise NotImplementedError
 
